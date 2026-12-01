@@ -1213,8 +1213,16 @@ static enum haproxy_ret_code handle_haproxy_header(SVCXPRT *xprt)
  * as upstream does: handing large requests to other workers spreads the
  * reply buffers over many threads and makes one drainer send everything.
  * Hysteresis keeps a mixed connection from flapping on every large reply.
- * The exit threshold sits above 64 KiB and 128 KiB READ replies (payload
- * plus RPC/NFS headers), so such streams leave large mode right away.
+ *
+ * sx_reply_avg is an EWMA of reply sizes, so on a uniform stream it
+ * converges to the reply size itself, which includes the RPC/NFS headers:
+ * a 64 KiB READ reply is ~65.6 KiB and a 128 KiB one ~131.3 KiB.  EXIT must
+ * therefore sit above the common reply sizes that should batch, or a
+ * connection that entered large mode (e.g. after 1 MiB reads) never leaves
+ * it while such a stream runs.  With EXIT at 64 KiB a 64 KiB read job after
+ * 1 MiB reads stayed unbatched (~25% slower).  192 KiB lets 64 KiB and
+ * 128 KiB streams exit at once; only 192-256 KiB averages keep the previous
+ * mode.
  */
 #define SVC_VC_LARGE_REPLY_ENTER (256 * 1024)
 #define SVC_VC_LARGE_REPLY_EXIT (192 * 1024)
