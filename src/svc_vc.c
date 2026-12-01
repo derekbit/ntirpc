@@ -1206,14 +1206,29 @@ static enum haproxy_ret_code handle_haproxy_header(SVCXPRT *xprt)
 }
 
 #define SVC_VC_RECV_BATCH_MAX_BYTES (128 * 1024)
+#define SVC_VC_RECV_BATCH_LIMIT 16
+
+/* A connection whose replies are large (e.g. 1 MiB READs) runs each request
+ * to completion on the receiving thread, which then also sends the reply,
+ * as upstream does: handing large requests to other workers spreads the
+ * reply buffers over many threads and makes one drainer send everything.
+ * Hysteresis keeps a mixed connection from flapping on every large reply.
+ */
+#define SVC_VC_LARGE_REPLY_ENTER (256 * 1024)
+#define SVC_VC_LARGE_REPLY_EXIT (64 * 1024)
 
 static inline int
 svc_vc_recv_batch_limit(SVCXPRT *xprt)
 {
-	uint32_t avg = __atomic_load_n(&VC_DR(REC_XPRT(xprt))->sx_reply_avg,
-				       __ATOMIC_RELAXED);
+	struct svc_vc_xprt *xd = VC_DR(REC_XPRT(xprt));
+	uint32_t avg = __atomic_load_n(&xd->sx_reply_avg, __ATOMIC_RELAXED);
 
-	return avg <= SVC_VC_RECV_BATCH_MAX_BYTES ? 16 : 4;
+	if (avg > SVC_VC_LARGE_REPLY_ENTER)
+		xd->sx_large = true;
+	else if (avg < SVC_VC_LARGE_REPLY_EXIT)
+		xd->sx_large = false;
+
+	return xd->sx_large ? 0 : SVC_VC_RECV_BATCH_LIMIT;
 }
 
 static void

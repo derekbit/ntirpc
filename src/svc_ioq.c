@@ -324,8 +324,13 @@ again:
 
 #define SVC_IOQ_BATCH_MAX 32
 #define SVC_IOQ_BATCH_IOV_MAX 128
-#define SVC_IOQ_ASYNC_THRESHOLD (32 * 1024)
-#define SVC_IOQ_INLINE_BUDGET (128 * 1024)
+/* An inline drain (run by the worker that produced a reply) yields the rest
+ * of the queue to svc_work_pool after this many sendmsg() calls, so that the
+ * worker can finish its own request (and release e.g. an NFSv4.1 slot) and
+ * the sending role keeps rotating over the pool instead of pinning one thread
+ * to a busy connection.
+ */
+#define SVC_IOQ_INLINE_MAX_CALLS 16
 
 /* Coalesce up to count queued xioq replies into a single sendmsg() syscall.
  * Returns 0 if all count items completed or partial progress made without
@@ -506,13 +511,12 @@ svc_ioq_purge_unlocked(SVCXPRT *xprt, struct poolq_head_s *q)
  * rec->send_state to SVC_SEND_ACTIVE under rec->writeq.qmutex.
  */
 static void
-svc_ioq_drain(SVCXPRT *xprt, bool from_send_pool)
+svc_ioq_drain(SVCXPRT *xprt, bool inline_caller)
 {
 	struct rpc_dplx_rec *rec = REC_XPRT(xprt);
 	struct xdr_ioq *batch[SVC_IOQ_BATCH_MAX];
 	struct poolq_head_s retired_q;
-	size_t inline_sent = 0;
-	int inline_calls = 0;
+	int calls = 0;
 	bool destroy_xprt = false;
 
 	TAILQ_INIT(&retired_q);
@@ -541,17 +545,15 @@ svc_ioq_drain(SVCXPRT *xprt, bool from_send_pool)
 			break;
 		}
 
-		if (!from_send_pool && inline_calls > 0 &&
-		    inline_sent >= SVC_IOQ_INLINE_BUDGET &&
-		    rec->writeq_bytes > SVC_IOQ_ASYNC_THRESHOLD) {
+		if (inline_caller && calls >= SVC_IOQ_INLINE_MAX_CALLS) {
 			rec->send_wpe.fun = svc_ioq_send_task;
 			mutex_unlock(&rec->writeq.qmutex);
-			/* Hand off active-drain owner SVC_REF to send pool */
-			if (likely(work_pool_submit(&svc_send_work_pool,
+			/* Hand off active-drain owner SVC_REF to the pool */
+			if (likely(work_pool_submit(&svc_work_pool,
 						    &rec->send_wpe) == 0)) {
 				return;
 			}
-			from_send_pool = true;
+			inline_caller = false;
 			continue;
 		}
 
@@ -566,8 +568,7 @@ svc_ioq_drain(SVCXPRT *xprt, bool from_send_pool)
 		int completed = 0;
 		int rc = svc_ioq_flushv_batch(xprt, batch, count,
 					      &bytes_sent, &completed);
-		inline_sent += bytes_sent;
-		inline_calls++;
+		calls++;
 
 		mutex_lock(&rec->writeq.qmutex);
 		rec->writeq_bytes = (rec->writeq_bytes > bytes_sent)
@@ -630,7 +631,7 @@ svc_ioq_send_task(struct work_pool_entry *wpe)
 	struct rpc_dplx_rec *rec =
 		opr_containerof(wpe, struct rpc_dplx_rec, send_wpe);
 
-	svc_ioq_drain(&rec->xprt, true);
+	svc_ioq_drain(&rec->xprt, false);
 }
 
 void
@@ -693,12 +694,12 @@ svc_ioq_write_now(SVCXPRT *xprt, struct xdr_ioq *xioq)
 	if (!start_drain)
 		return;
 
-	/* Always try the first non-blocking sendmsg() inline: a reply that
-	 * fits in the socket buffer needs no context switch.  svc_ioq_drain()
-	 * hands the remainder to svc_send_work_pool once the inline budget is
-	 * exhausted, and EWOULDBLOCK continues via EPOLLOUT.
+	/* The producer sends inline (run to completion): a reply that fits in
+	 * the socket buffer needs no context switch, and a large reply is
+	 * copied by the core that just filled it.  EWOULDBLOCK continues via
+	 * EPOLLOUT on svc_work_pool.
 	 */
-	svc_ioq_drain(xprt, false);
+	svc_ioq_drain(xprt, true);
 }
 
 void
@@ -713,7 +714,7 @@ svc_ioq_write_submit(SVCXPRT *xprt, struct xdr_ioq *xioq)
 	struct rpc_dplx_rec *rec = REC_XPRT(xprt);
 
 	rec->send_wpe.fun = svc_ioq_send_task;
-	if (unlikely(work_pool_submit(&svc_send_work_pool,
+	if (unlikely(work_pool_submit(&svc_work_pool,
 				      &rec->send_wpe) != 0)) {
 		svc_ioq_drain(xprt, false);
 	}

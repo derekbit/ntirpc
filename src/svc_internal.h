@@ -90,7 +90,6 @@ struct svc_params {
 enum xprt_stat svc_request(SVCXPRT *xprt, XDR *xdrs);
 
 extern struct svc_params __svc_params[1];
-extern struct work_pool svc_send_work_pool;
 
 /*
  * The following union is defined just to use SVC_CMSG_SIZE macro for an array
@@ -129,6 +128,7 @@ struct svc_vc_xprt {
 	struct rpc_dplx_rec sx_dr;	/* SVCXPRT indexed by fd */
 	int32_t sx_fbtbc;		/* fragment bytes to be consumed */
 	uint32_t sx_reply_avg;		/* relaxed moving avg of reply size */
+	bool sx_large;			/* large-reply mode, recv thread only */
 };
 #define VC_DR(p) (opr_containerof((p), struct svc_vc_xprt, sx_dr))
 

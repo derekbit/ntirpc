@@ -1554,7 +1554,7 @@ tls_dpr:
 		fun = svc_rqst_xprt_task_recv;
 	} else if (is_send && (ev->events &
 				(EPOLLOUT | EPOLLERR | EPOLLHUP))) {
-		/* This is a SEND event: dispatch directly to send work pool */
+		/* This is a SEND event: continue the drain on svc_work_pool */
 		xp_flags = atomic_postclear_uint16_t_bits(
 			&rec->xprt.xp_flags, SVC_XPRT_FLAG_ADDED_SEND);
 		if (rec->xprt.xp_refcnt > 1 &&
@@ -1569,7 +1569,7 @@ tls_dpr:
 				mutex_unlock(&rec->writeq.qmutex);
 				/* Transfer lookup SVC_REF to active send drain */
 				if (unlikely(work_pool_submit(
-						&svc_send_work_pool,
+						&svc_work_pool,
 						&rec->send_wpe) != 0)) {
 					svc_ioq_send_task(&rec->send_wpe);
 				}
