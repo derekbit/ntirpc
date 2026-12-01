@@ -97,6 +97,12 @@ static_assert(sizeof(union svc_epoll_data) == sizeof(union epoll_data),
 
 #define SVC_NO_XPRT_UNIQUE_ID	0
 
+/* The send registration encodes xp_fd (>= 0) as <= -2, disjoint from the
+ * recv registration (>= 0) and the control fd pair (>= -1).
+ */
+#define SVC_EPOLL_SEND_TAG(fd) (-((fd) + 2))
+#define SVC_EPOLL_IS_SEND(fd) ((fd) <= -2)
+
 static uint32_t round_robin;
 /*static*/ uint32_t wakeups;
 
@@ -924,10 +930,16 @@ svc_rqst_hook_events(struct rpc_dplx_rec *rec, struct svc_rqst_rec *sr_rec,
 		}
 
 		if (ev_flags & SVC_XPRT_FLAG_ADDED_SEND) {
+			union svc_epoll_data send_data = ev_data;
+
 			ev = &rec->ev_u.epoll.event_send;
 
-			/* set up epoll user data.  Lookup needs the primary FD */
-			ev->data.u64 = ev_data.serialized_data;
+			/* set up epoll user data.  Lookup needs the primary FD,
+			 * which is stored as a tagged negative value so that
+			 * send and recv registrations can be told apart.
+			 */
+			send_data.data.fd = SVC_EPOLL_SEND_TAG(ev_data.data.fd);
+			ev->data.u64 = send_data.serialized_data;
 
 			/* wait for write events, edge triggered, oneshot */
 			ev->events = EPOLLONESHOT | EPOLLOUT | EPOLLET;
@@ -1448,7 +1460,8 @@ svc_rqst_epoll_event(struct svc_rqst_rec *sr_rec, struct epoll_event *ev)
 	uint16_t xp_flags, ev_flag = 0;
 	struct xdr_ioq *ioq = NULL;
 	work_pool_fun_t fun;
-	const union svc_epoll_data ev_data = {.serialized_data = ev->data.u64};
+	union svc_epoll_data ev_data = {.serialized_data = ev->data.u64};
+	bool is_send = false;
 
 	if (unlikely(ev_data.data.fd == sr_rec->sv[1])) {
 		/* signalled -- there was a wakeup on ctrl_ev (see
@@ -1481,6 +1494,11 @@ svc_rqst_epoll_event(struct svc_rqst_rec *sr_rec, struct epoll_event *ev)
                        __func__, sr_rec->sv[1],
                        sr_rec);
 		return (NULL);
+	}
+
+	if (SVC_EPOLL_IS_SEND(ev_data.data.fd)) {
+		is_send = true;
+		ev_data.data.fd = SVC_EPOLL_SEND_TAG(ev_data.data.fd);
 	}
 
 	xprt = svc_xprt_lookup(ev_data.data.fd, NULL);
@@ -1520,27 +1538,13 @@ svc_rqst_epoll_event(struct svc_rqst_rec *sr_rec, struct epoll_event *ev)
 #if USE_TLS
 tls_dpr:
 #endif
-	/* EPOLLERR/EPOLLHUP are reported on both registrations (xp_fd and
-	 * xp_fd_send) even when not requested, and EPOLLONESHOT disarms the
-	 * fd.  Dropping such an event could strand the transport in
-	 * SVC_SEND_WAIT_EPOLL (or leave recv disarmed), so route it to the
-	 * send task when a send is waiting, otherwise to the recv task: the
-	 * failing sendmsg()/recv() then destroys the transport.
+	/* EPOLLERR/EPOLLHUP are reported on a registration even when not
+	 * requested, and EPOLLONESHOT then disarms it.  Dropping such an event
+	 * could strand the transport in SVC_SEND_WAIT_EPOLL (send fd) or leave
+	 * recv disarmed (recv fd).  Treat them like the wanted event so the
+	 * failing sendmsg()/recv() destroys the transport.
 	 */
-	const bool err_only = !(ev->events & (EPOLLIN | EPOLLOUT)) &&
-			      (ev->events & (EPOLLERR | EPOLLHUP));
-	const bool send_waiting = err_only &&
-		(__atomic_load_n(&rec->send_state, __ATOMIC_RELAXED) ==
-		 SVC_SEND_WAIT_EPOLL);
-
-	if (err_only && !send_waiting &&
-	    !(rec->xprt.xp_flags & SVC_XPRT_FLAG_ADDED_RECV)) {
-		/* recv is not armed: this came from the send registration */
-		SVC_RELEASE(&rec->xprt, SVC_RELEASE_FLAG_NONE);
-		return NULL;
-	}
-
-	if ((ev->events & EPOLLIN) || (err_only && !send_waiting)) {
+	if (!is_send && (ev->events & (EPOLLIN | EPOLLERR | EPOLLHUP))) {
 		/* This is a RECV event: mark recv_active before clearing
 		 * SVC_XPRT_FLAG_ADDED_RECV so QoS resume never double-arms.
 		 */
@@ -1548,7 +1552,8 @@ tls_dpr:
 		ev_flag = SVC_XPRT_FLAG_ADDED_RECV;
 		ioq = &rec->ioq;
 		fun = svc_rqst_xprt_task_recv;
-	} else if ((ev->events & EPOLLOUT) || send_waiting) {
+	} else if (is_send && (ev->events &
+				(EPOLLOUT | EPOLLERR | EPOLLHUP))) {
 		/* This is a SEND event: dispatch directly to send work pool */
 		xp_flags = atomic_postclear_uint16_t_bits(
 			&rec->xprt.xp_flags, SVC_XPRT_FLAG_ADDED_SEND);
