@@ -248,7 +248,6 @@ again:
 			if (error == EWOULDBLOCK || error == EAGAIN) {
 				/* Socket buffer full; don't destroy */
 				error = EWOULDBLOCK;
-				xioq->has_blocked = true;
 			} else {
 				error = result;
 			}
@@ -632,26 +631,6 @@ svc_ioq_send_task(struct work_pool_entry *wpe)
 		opr_containerof(wpe, struct rpc_dplx_rec, send_wpe);
 
 	svc_ioq_drain(&rec->xprt, false);
-}
-
-void
-svc_ioq_write(SVCXPRT *xprt)
-{
-	struct rpc_dplx_rec *rec = REC_XPRT(xprt);
-	bool start = false;
-
-	mutex_lock(&rec->writeq.qmutex);
-	if (rec->send_state == SVC_SEND_IDLE &&
-	    !TAILQ_EMPTY(&rec->writeq.qh) &&
-	    !(xprt->xp_flags & SVC_XPRT_FLAG_DESTROYED)) {
-		rec->send_state = SVC_SEND_ACTIVE;
-		SVC_REF(xprt, SVC_REF_FLAG_NONE);
-		start = true;
-	}
-	mutex_unlock(&rec->writeq.qmutex);
-
-	if (start)
-		svc_ioq_drain(xprt, false);
 }
 
 static void

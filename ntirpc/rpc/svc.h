@@ -181,7 +181,7 @@ typedef struct svc_init_params {
 #define SVC_XPRT_TREE_LOCKED		0x0100
 #define SVC_XPRT_FLAG_REMOTE_ADDR_SET	0x0200	/* remote addr was final set */
 #define SVC_XPRT_FLAG_READY		0x0400	/* ready to use */
-#define SVC_XPRT_FLAG_IOQ_WRITING	0x0800	/* xprt is used by svc_ioq_write */
+#define SVC_XPRT_FLAG_IOQ_WRITING	0x0800	/* unused; kept reserved */
 #define SVC_XPRT_FLAG_NO_SET		0x1000  /* do not register with rpcbind */
 #define SVC_XPRT_FLAG_TLS_MORE_DATA_AVAILABLE 0x2000 /* TLS specific more data available on xprt to read */
 

@@ -1365,22 +1365,6 @@ void svc_resume(struct svc_req *req)
 	work_pool_submit(&svc_work_pool, &req->rq_wpe);
 }
 
-/*static*/ void
-svc_rqst_xprt_task_send(struct work_pool_entry *wpe)
-{
-	struct xdr_ioq *ioq =
-			opr_containerof(wpe, struct xdr_ioq, ioq_wpe);
-	struct rpc_dplx_rec *rec = ioq->rec;
-
-	atomic_clear_uint16_t_bits(&ioq->ioq_s.qflags, IOQ_FLAG_WORKING);
-
-	XPRT_AUTO_TRACEPOINT(&rec->xprt, task_send, TRACE_DEBUG,
-		"Task send");
-
-	svc_ioq_write(&rec->xprt);
-	SVC_RELEASE(&rec->xprt, SVC_RELEASE_FLAG_NONE);
-}
-
 /*
  * Like __svc_clean_idle but event-type independent.  For now no cleanfds.
  */

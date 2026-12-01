@@ -127,7 +127,7 @@ struct xdr_ioq {
 	uint64_t id;
 	uint32_t write_start; /* Position to start write at */
 	int frag_hdr_bytes_sent; /* Indicates a fragment header has been sent */
-	bool has_blocked;
+	bool has_blocked;	/* unused; kept for ABI */
 
 #ifdef USE_RPC_RDMA
 	bool rdma_ioq;
