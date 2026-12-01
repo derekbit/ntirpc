@@ -336,8 +336,12 @@ work_pool_submit(struct work_pool *pool, struct work_pool_entry *work)
 	return 0;
 }
 
+/* Stop all worker threads but keep the queue mutex valid, so that late
+ * work_pool_submit() calls (e.g. from another pool's workers) fail cleanly
+ * with ESHUTDOWN instead of touching a destroyed mutex.
+ */
 int
-work_pool_shutdown(struct work_pool *pool)
+work_pool_drain(struct work_pool *pool)
 {
 	struct work_pool_thread *wpt;
 	struct timespec ts = {
@@ -366,8 +370,21 @@ work_pool_shutdown(struct work_pool *pool)
 	}
 	pthread_mutex_unlock(&pool->pqh.qmutex);
 
+	return (0);
+}
+
+void
+work_pool_destroy(struct work_pool *pool)
+{
 	mem_free(pool->name, 0);
 	poolq_head_destroy(&pool->pqh);
+}
+
+int
+work_pool_shutdown(struct work_pool *pool)
+{
+	work_pool_drain(pool);
+	work_pool_destroy(pool);
 
 	return (0);
 }

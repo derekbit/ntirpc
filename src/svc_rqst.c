@@ -1520,7 +1520,27 @@ svc_rqst_epoll_event(struct svc_rqst_rec *sr_rec, struct epoll_event *ev)
 #if USE_TLS
 tls_dpr:
 #endif
-	if (ev->events & EPOLLIN) {
+	/* EPOLLERR/EPOLLHUP are reported on both registrations (xp_fd and
+	 * xp_fd_send) even when not requested, and EPOLLONESHOT disarms the
+	 * fd.  Dropping such an event could strand the transport in
+	 * SVC_SEND_WAIT_EPOLL (or leave recv disarmed), so route it to the
+	 * send task when a send is waiting, otherwise to the recv task: the
+	 * failing sendmsg()/recv() then destroys the transport.
+	 */
+	const bool err_only = !(ev->events & (EPOLLIN | EPOLLOUT)) &&
+			      (ev->events & (EPOLLERR | EPOLLHUP));
+	const bool send_waiting = err_only &&
+		(__atomic_load_n(&rec->send_state, __ATOMIC_RELAXED) ==
+		 SVC_SEND_WAIT_EPOLL);
+
+	if (err_only && !send_waiting &&
+	    !(rec->xprt.xp_flags & SVC_XPRT_FLAG_ADDED_RECV)) {
+		/* recv is not armed: this came from the send registration */
+		SVC_RELEASE(&rec->xprt, SVC_RELEASE_FLAG_NONE);
+		return NULL;
+	}
+
+	if ((ev->events & EPOLLIN) || (err_only && !send_waiting)) {
 		/* This is a RECV event: mark recv_active before clearing
 		 * SVC_XPRT_FLAG_ADDED_RECV so QoS resume never double-arms.
 		 */
@@ -1528,7 +1548,7 @@ tls_dpr:
 		ev_flag = SVC_XPRT_FLAG_ADDED_RECV;
 		ioq = &rec->ioq;
 		fun = svc_rqst_xprt_task_recv;
-	} else if (ev->events & EPOLLOUT) {
+	} else if ((ev->events & EPOLLOUT) || send_waiting) {
 		/* This is a SEND event: dispatch directly to send work pool */
 		xp_flags = atomic_postclear_uint16_t_bits(
 			&rec->xprt.xp_flags, SVC_XPRT_FLAG_ADDED_SEND);

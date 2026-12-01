@@ -655,12 +655,11 @@ svc_ioq_write(SVCXPRT *xprt)
 
 static void
 add_ioq_to_write_queue(SVCXPRT *xprt, struct xdr_ioq *xioq,
-		       bool *start_drain, bool *offload_async)
+		       bool *start_drain)
 {
 	struct rpc_dplx_rec *rec = REC_XPRT(xprt);
 
 	*start_drain = false;
-	*offload_async = false;
 
 	xdr_tail_update(xioq->xdrs);
 	size_t msg_bytes = sizeof(uint32_t) + XDR_GETPOS(xioq->xdrs);
@@ -681,7 +680,6 @@ add_ioq_to_write_queue(SVCXPRT *xprt, struct xdr_ioq *xioq,
 		rec->send_state = SVC_SEND_ACTIVE;
 		SVC_REF(xprt, SVC_REF_FLAG_NONE);
 		*start_drain = true;
-		*offload_async = (rec->writeq_bytes > SVC_IOQ_ASYNC_THRESHOLD);
 	}
 	mutex_unlock(&rec->writeq.qmutex);
 }
@@ -689,33 +687,26 @@ add_ioq_to_write_queue(SVCXPRT *xprt, struct xdr_ioq *xioq,
 void
 svc_ioq_write_now(SVCXPRT *xprt, struct xdr_ioq *xioq)
 {
-	bool start_drain, offload_async;
+	bool start_drain;
 
-	add_ioq_to_write_queue(xprt, xioq, &start_drain, &offload_async);
+	add_ioq_to_write_queue(xprt, xioq, &start_drain);
 	if (!start_drain)
 		return;
 
-	/* Offload replies > 32 KiB to svc_send_work_pool so RPC/FSAL worker
-	 * threads immediately return to I/O processing while keeping small
-	 * (<= 32 KiB) uncontended replies inline with zero context switch.
+	/* Always try the first non-blocking sendmsg() inline: a reply that
+	 * fits in the socket buffer needs no context switch.  svc_ioq_drain()
+	 * hands the remainder to svc_send_work_pool once the inline budget is
+	 * exhausted, and EWOULDBLOCK continues via EPOLLOUT.
 	 */
-	if (offload_async) {
-		struct rpc_dplx_rec *rec = REC_XPRT(xprt);
-
-		rec->send_wpe.fun = svc_ioq_send_task;
-		if (likely(work_pool_submit(&svc_send_work_pool,
-					    &rec->send_wpe) == 0))
-			return;
-	}
 	svc_ioq_drain(xprt, false);
 }
 
 void
 svc_ioq_write_submit(SVCXPRT *xprt, struct xdr_ioq *xioq)
 {
-	bool start_drain, offload_async;
+	bool start_drain;
 
-	add_ioq_to_write_queue(xprt, xioq, &start_drain, &offload_async);
+	add_ioq_to_write_queue(xprt, xioq, &start_drain);
 	if (!start_drain)
 		return;
 

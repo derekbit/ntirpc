@@ -1526,7 +1526,7 @@ again:
 	}
 
 #ifndef USE_TLS
-	/* Only batch-offload small/medium requests (<= 64 KiB, including 84B
+	/* Only batch-offload small/medium requests (<= 128 KiB, including 84B
 	 * 1 MiB READ args and 4K/64K WRITE args); keep 1 MiB WRITE payloads
 	 * inline on the L3-cache-hot receiving thread while another worker
 	 * concurrently receives the next record.

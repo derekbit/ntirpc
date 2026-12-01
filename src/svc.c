@@ -226,12 +226,12 @@ svc_init(svc_init_params *params)
 					    channels;
 
 	struct work_pool_params send_pool_params = {0,};
-	send_pool_params.thrd_min = 4;
+	send_pool_params.thrd_min = 1;
 	send_pool_params.thrd_max = work_pool_params.thrd_max / 2;
 	if (send_pool_params.thrd_max < 16)
 		send_pool_params.thrd_max = 16;
-	if (send_pool_params.thrd_max > 64)
-		send_pool_params.thrd_max = 64;
+	if (send_pool_params.thrd_max > 32)
+		send_pool_params.thrd_max = 32;
 	send_pool_params.thr_stack_size = params->thr_stack_size;
 
 	if (update) {
@@ -821,10 +821,16 @@ svc_shutdown(u_long flags)
 	/* drain dedicated send workers before main work pool (send release may
 	 * submit xprt destroy tasks to svc_work_pool)
 	 */
-	work_pool_shutdown(&svc_send_work_pool);
+	work_pool_drain(&svc_send_work_pool);
 
 	/* release workers after event channels and send pool */
-	work_pool_shutdown(&svc_work_pool);
+	work_pool_drain(&svc_work_pool);
+
+	/* Both queue mutexes stay valid until all workers are gone, so a
+	 * late cross-pool submit fails with ESHUTDOWN.
+	 */
+	work_pool_destroy(&svc_send_work_pool);
+	work_pool_destroy(&svc_work_pool);
 
 	/* XXX assert quiescent */
 
